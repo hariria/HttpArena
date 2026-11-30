@@ -707,7 +707,6 @@ version = "0.1.0"
 dependencies = [
  "arrayvec",
  "axum",
- "bytes",
  "deadpool-postgres",
  "h3",
  "h3-quinn",
@@ -719,7 +718,6 @@ dependencies = [
  "libc",
  "libdeflater",
  "mimalloc",
- "pin-project-lite",
  "proa",
  "quinn",
  "rustls",

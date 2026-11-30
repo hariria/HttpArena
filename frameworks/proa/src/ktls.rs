@@ -35,8 +35,6 @@ const TLS_GET_RECORD_TYPE: libc::c_int = 2;
 
 const TLS_1_3_VERSION: u16 = 0x0304;
 const TLS_CIPHER_AES_GCM_128: u16 = 51;
-const TLS_CIPHER_AES_GCM_256: u16 = 52;
-const TLS_CIPHER_CHACHA20_POLY1305: u16 = 54;
 
 const RECORD_ALERT: u8 = 21;
 const RECORD_HEADER_LEN: usize = 5;
@@ -50,25 +48,6 @@ struct AesGcm128 {
     iv: [u8; 8],
     key: [u8; 16],
     salt: [u8; 4],
-    rec_seq: [u8; 8],
-}
-
-#[repr(C)]
-struct AesGcm256 {
-    version: u16,
-    cipher_type: u16,
-    iv: [u8; 8],
-    key: [u8; 32],
-    salt: [u8; 4],
-    rec_seq: [u8; 8],
-}
-
-#[repr(C)]
-struct Chacha20Poly1305 {
-    version: u16,
-    cipher_type: u16,
-    iv: [u8; 12],
-    key: [u8; 32],
     rec_seq: [u8; 8],
 }
 
@@ -100,71 +79,36 @@ fn set_ulp(fd: RawFd) -> io::Result<()> {
     }
 }
 
-fn split_iv(iv: &[u8]) -> io::Result<([u8; 4], [u8; 8])> {
-    let iv: &[u8; 12] = iv.try_into().map_err(|_| invalid("unexpected IV length"))?;
-    let mut salt = [0u8; 4];
-    let mut rest = [0u8; 8];
-    salt.copy_from_slice(&iv[..4]);
-    rest.copy_from_slice(&iv[4..]);
-    Ok((salt, rest))
-}
-
+/// Installs one direction of a TLS 1.3 AES-128-GCM session. The server prefers
+/// that suite and every TLS 1.3 client must offer it (RFC 8446 section 9.1), so
+/// it is the only one negotiated here.
 fn install(
     fd: RawFd,
     direction: libc::c_int,
     seq: u64,
     secrets: &ConnectionTrafficSecrets,
 ) -> io::Result<()> {
-    let rec_seq = seq.to_be_bytes();
-    match secrets {
-        ConnectionTrafficSecrets::Aes128Gcm { key, iv } => {
-            let (salt, iv) = split_iv(iv.as_ref())?;
-            let info = AesGcm128 {
-                version: TLS_1_3_VERSION,
-                cipher_type: TLS_CIPHER_AES_GCM_128,
-                iv,
-                key: key
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| invalid("unexpected key length"))?,
-                salt,
-                rec_seq,
-            };
-            setsockopt(fd, SOL_TLS, direction, &info)
-        }
-        ConnectionTrafficSecrets::Aes256Gcm { key, iv } => {
-            let (salt, iv) = split_iv(iv.as_ref())?;
-            let info = AesGcm256 {
-                version: TLS_1_3_VERSION,
-                cipher_type: TLS_CIPHER_AES_GCM_256,
-                iv,
-                key: key
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| invalid("unexpected key length"))?,
-                salt,
-                rec_seq,
-            };
-            setsockopt(fd, SOL_TLS, direction, &info)
-        }
-        ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv } => {
-            let info = Chacha20Poly1305 {
-                version: TLS_1_3_VERSION,
-                cipher_type: TLS_CIPHER_CHACHA20_POLY1305,
-                iv: iv
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| invalid("unexpected IV length"))?,
-                key: key
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| invalid("unexpected key length"))?,
-                rec_seq,
-            };
-            setsockopt(fd, SOL_TLS, direction, &info)
-        }
-        _ => Err(invalid("cipher suite has no kernel TLS support")),
-    }
+    let ConnectionTrafficSecrets::Aes128Gcm { key, iv } = secrets else {
+        return Err(invalid("negotiated cipher suite is not AES-128-GCM"));
+    };
+    let iv: &[u8; 12] = iv
+        .as_ref()
+        .try_into()
+        .map_err(|_| invalid("unexpected IV length"))?;
+    let mut info = AesGcm128 {
+        version: TLS_1_3_VERSION,
+        cipher_type: TLS_CIPHER_AES_GCM_128,
+        iv: [0; 8],
+        key: key
+            .as_ref()
+            .try_into()
+            .map_err(|_| invalid("unexpected key length"))?,
+        salt: [0; 4],
+        rec_seq: seq.to_be_bytes(),
+    };
+    info.salt.copy_from_slice(&iv[..4]);
+    info.iv.copy_from_slice(&iv[4..]);
+    setsockopt(fd, SOL_TLS, direction, &info)
 }
 
 fn invalid(msg: &'static str) -> io::Error {
@@ -373,18 +317,6 @@ impl AsyncWrite for KtlsStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.inner.is_write_vectored()
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

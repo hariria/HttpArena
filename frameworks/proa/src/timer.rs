@@ -34,13 +34,12 @@ const MIN_REARM: Duration = Duration::from_micros(250);
 
 struct Entry {
     deadline: Instant,
-    seq: u64,
     waker: Waker,
 }
 
 impl PartialEq for Entry {
     fn eq(&self, other: &Self) -> bool {
-        self.deadline == other.deadline && self.seq == other.seq
+        self.deadline == other.deadline
     }
 }
 
@@ -55,16 +54,12 @@ impl PartialOrd for Entry {
 impl Ord for Entry {
     // Reversed: BinaryHeap is a max-heap and the earliest deadline must be on top.
     fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .deadline
-            .cmp(&self.deadline)
-            .then_with(|| other.seq.cmp(&self.seq))
+        other.deadline.cmp(&self.deadline)
     }
 }
 
 struct Queue {
     heap: BinaryHeap<Entry>,
-    seq: u64,
     fd: Option<libc::c_int>,
     armed: Option<Instant>,
 }
@@ -73,7 +68,6 @@ impl Queue {
     const fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
-            seq: 0,
             fd: None,
             armed: None,
         }
@@ -119,8 +113,8 @@ thread_local! {
     static QUEUE: RefCell<Queue> = const { RefCell::new(Queue::new()) };
 }
 
-/// Starts this worker's timer. Must run inside the worker's runtime; delays on a
-/// thread without one fall back to tokio's timer.
+/// Starts this worker's timer. Must run inside the worker's runtime, before any
+/// delay is polled on it.
 pub fn start() -> io::Result<()> {
     // SAFETY: plain syscall; the result is checked before use.
     let raw = unsafe {
@@ -168,19 +162,13 @@ pub fn delay(duration: Duration) -> Delay {
         .unwrap_or_else(|| now + Duration::from_secs(100 * 365 * 24 * 3600));
     Delay {
         deadline,
-        state: State::New,
+        queued: false,
     }
-}
-
-enum State {
-    New,
-    Queued,
-    Tokio(Pin<Box<tokio::time::Sleep>>),
 }
 
 pub struct Delay {
     deadline: Instant,
-    state: State,
+    queued: bool,
 }
 
 impl Future for Delay {
@@ -188,37 +176,21 @@ impl Future for Delay {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
-        if let State::Tokio(sleep) = &mut this.state {
-            return sleep.as_mut().poll(cx);
-        }
         let now = Instant::now();
         if now >= this.deadline {
             return Poll::Ready(());
         }
-        let queued = QUEUE.with_borrow_mut(|q| {
+        QUEUE.with_borrow_mut(|q| {
             q.fire_due(now);
-            if q.fd.is_none() {
-                return false;
-            }
-            if matches!(this.state, State::New) {
-                q.seq += 1;
-                let seq = q.seq;
+            if !this.queued {
                 q.heap.push(Entry {
                     deadline: this.deadline,
-                    seq,
                     waker: cx.waker().clone(),
                 });
                 q.arm(now);
             }
-            true
         });
-        if queued {
-            this.state = State::Queued;
-            return Poll::Pending;
-        }
-        let mut sleep = Box::pin(tokio::time::sleep_until(this.deadline.into()));
-        let res = sleep.as_mut().poll(cx);
-        this.state = State::Tokio(sleep);
-        res
+        this.queued = true;
+        Poll::Pending
     }
 }

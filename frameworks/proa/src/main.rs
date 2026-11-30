@@ -343,25 +343,6 @@ fn build_h2() -> http2::Builder<TokioExecutor> {
     h2
 }
 
-/// Accepts the next connection. Running out of descriptors or socket memory is
-/// transient but would fail every retry until something closes, so it waits a
-/// millisecond instead of spinning; anything else is retried at once.
-async fn accept(listener: &TcpListener) -> TcpStream {
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => return stream,
-            Err(error) => {
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
-                ) {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            }
-        }
-    }
-}
-
 /// HTTP/1.1 settings shared by every connection of a worker. `pipeline_flush`
 /// stays off: a parked connection must have flushed everything it buffered.
 fn build_h1() -> &'static http1::Builder {
@@ -412,7 +393,9 @@ fn serve_tls_h1(listener: TcpListener, config: Arc<ServerConfig>, kernel_tls: bo
         let h1 = build_h1();
         let acceptor = TlsAcceptor::from(Arc::clone(&config));
         loop {
-            let stream = accept(&listener).await;
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
             let app = app.clone();
             if kernel_tls && park::crowded() {
                 let config = Arc::clone(&config);
@@ -439,7 +422,9 @@ fn serve_h2c(listener: TcpListener, app: Router) {
     tokio::spawn(async move {
         let h2 = build_h2();
         loop {
-            let stream = accept(&listener).await;
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
             let service = TowerToHyperService::new(app.clone());
             tokio::spawn(h2.serve_connection(TokioIo::new(stream), service));
         }
@@ -450,7 +435,9 @@ fn serve_tls_h2(listener: TcpListener, acceptor: TlsAcceptor, app: Router) {
     tokio::spawn(async move {
         let h2 = build_h2();
         loop {
-            let stream = accept(&listener).await;
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
             let acceptor = acceptor.clone();
             let service = TowerToHyperService::new(app.clone());
             let h2 = h2.clone();
@@ -472,7 +459,9 @@ async fn serve_port_8080(
     let h1 = build_h1();
     let h2 = build_h2();
     loop {
-        let mut stream = accept(&listener).await;
+        let Ok((mut stream, _)) = listener.accept().await else {
+            continue;
+        };
         let h2 = h2.clone();
         let h1_app = h1_app.clone();
         let grpc_app = grpc_app.clone();

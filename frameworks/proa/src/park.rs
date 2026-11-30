@@ -32,7 +32,6 @@ use axum::{
     extract::Request,
     response::Response,
 };
-use bytes::Buf as _;
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use hyper::{body::Incoming, server::conn::http1};
 use hyper_util::rt::TokioIo;
@@ -148,11 +147,11 @@ impl<S> ParkIo<S> {
     fn replay(&mut self, buf: &mut ReadBuf<'_>) {
         let n = self.replay.len().min(buf.remaining());
         buf.put_slice(&self.replay[..n]);
-        if n == self.replay.len() {
-            self.replay = Bytes::new();
+        self.replay = if n == self.replay.len() {
+            Bytes::new()
         } else {
-            self.replay.advance(n);
-        }
+            self.replay.slice(n..)
+        };
     }
 }
 
@@ -269,20 +268,17 @@ impl hyper::service::Service<Request<Incoming>> for ParkService {
     }
 }
 
-pin_project_lite::pin_project! {
-    struct ParkFuture {
-        #[pin]
-        inner: axum::routing::future::RouteFuture<Infallible>,
-        guard: Option<InFlight>,
-    }
+struct ParkFuture {
+    inner: axum::routing::future::RouteFuture<Infallible>,
+    guard: Option<InFlight>,
 }
 
 impl Future for ParkFuture {
     type Output = Result<Response<TrackedBody>, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        let Ok(response) = ready!(this.inner.poll(cx));
+        let this = self.get_mut();
+        let Ok(response) = ready!(Pin::new(&mut this.inner).poll(cx));
         let guard = this.guard.take();
         Poll::Ready(Ok(response.map(|inner| TrackedBody {
             inner,
