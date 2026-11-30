@@ -10,7 +10,7 @@
     "request": true,
     "response": true
   },
-  "description": "Compiled Proa HTML components served over thread-per-core Axum/Hyper workers with mimalloc v2, sonic-rs JSON serialization, thread-local libdeflater gzip compression, TLS 1.3 (AES-128-GCM via aws-lc-rs) for HTTP/1.1 (:8081), HTTP/2 (:8443), h2c (:8082), HTTP/3/QUIC via quinn+h3 (:8443/udp), gRPC, batched WebSocket echo, and per-worker deadpool-postgres pools.",
+  "description": "Compiled Proa HTML components served over thread-per-core Axum/Hyper workers with mimalloc v2, simd-json-derive for the dataset JSON (sonic-rs elsewhere), thread-local libdeflater gzip compression, TLS 1.3 (AES-128-GCM via aws-lc-rs) for HTTP/1.1 (:8081), HTTP/2 (:8443), h2c (:8082), HTTP/3/QUIC via quinn+h3 (:8443/udp), gRPC, batched WebSocket echo, and per-worker deadpool-postgres pools. Once a worker holds more than 1,024 connections, idle HTTP/1.1 connections drop hyper's buffers and new TLS sessions move to kernel TLS after the rustls handshake; /delay/{ms} waits on a per-worker timerfd deadline queue.",
   "repo": "https://github.com/Proa-Labs/proa",
   "website": "https://proa.so",
   "enabled": true,
